@@ -1,0 +1,392 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<title>Joshua Barber Shop</title>
+
+<script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-database-compat.js"></script>
+
+<link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&display=swap" rel="stylesheet">
+
+<style>
+body{
+  font-family:Arial;
+  background:url('https://i.imgur.com/YJP1CyT.jpeg') no-repeat center center fixed;
+  background-size:cover;
+  text-align:center;
+  color:white;
+}
+
+h1{
+  font-family:'Bebas Neue';
+  font-size:40px;
+  text-shadow:2px 2px 10px black;
+}
+
+/* 🔥 BOTONES PRO */
+button{
+  padding:8px 15px;
+  margin:5px;
+  border:none;
+  border-radius:6px;
+  font-weight:bold;
+  cursor:pointer;
+}
+
+.btn-agendar{background:#28a745;color:white;}
+.btn-agenda{background:#007bff;color:white;}
+.btn-eliminar{background:#dc3545;color:white;}
+.btn-add{background:#6f42c1;color:white;}
+
+#agendarForm,#calendarView{
+  display:none;
+  background:rgba(255,255,255,0.95);
+  color:black;
+  margin:10px auto;
+  padding:15px;
+  max-width:350px;
+  border-radius:10px;
+}
+
+select,input{
+  width:90%;
+  padding:6px;
+  margin:5px;
+}
+
+table{
+  width:100%;
+  font-size:12px;
+}
+
+.available{background:#d4edda;}
+.booked{background:#f8d7da;}
+.past{background:#ccc;}
+</style>
+</head>
+
+<body>
+
+<h1>Joshua Barber Shop</h1>
+
+<button class="btn-agendar" onclick="showAgendar()">Agendar</button>
+<button class="btn-agenda" onclick="showCalendar()">Agenda</button>
+
+<div id="agendarForm">
+<h3>Agendar</h3>
+
+<input id="nombre" placeholder="Nombre">
+
+<select id="dia" onchange="cargarHoras(); actualizarTablaDisponibilidad()"></select>
+
+<select id="hora"></select>
+
+<button class="btn-agendar" onclick="reservar()">Reservar</button>
+
+<table border="1"><tbody id="tablaDisponibilidad"></tbody></table>
+</div>
+
+<div id="calendarView">
+<h3>Agenda</h3>
+
+<select id="filtroDia" onchange="cargarReservas()"></select><br>
+
+<button class="btn-eliminar" onclick="inhabilitarDia()">Inhabilitar</button>
+<button class="btn-agendar" onclick="rehabilitarDia()">Rehabilitar</button><br>
+
+<input id="nuevaHora" placeholder="Ej: 07:00">
+<button class="btn-add" onclick="agregarHora()">Agregar Hora</button>
+
+<table border="1"><tbody id="tablaReservas"></tbody></table>
+</div>
+
+<script>
+
+// FORMATO AM PM
+function formatearHora(h){
+  let [hh,mm]=h.split(":");
+  hh=parseInt(hh);
+  let ampm=hh>=12?"PM":"AM";
+  let h12=hh%12||12;
+  return `${h12}:${mm} ${ampm}`;
+}
+
+// ORDENAR HORAS CORRECTAMENTE
+function ordenarHoras(arr){
+  return arr.sort((a,b)=>{
+    let [h1,m1]=a.split(":");
+    let [h2,m2]=b.split(":");
+    return (h1*60+m1)-(h2*60+m2);
+  });
+}
+
+// FIREBASE
+firebase.initializeApp({
+  apiKey:"AIza...",
+  databaseURL:"https://agendatrabajo-fab30-default-rtdb.firebaseio.com"
+});
+const db=firebase.database();
+
+// HORAS
+let horas=[];
+const horaSelect=document.getElementById("hora");
+
+function cargarHoras(){
+  horaSelect.innerHTML="";
+  horas=[];
+
+  for(let h=11;h<=20;h++){
+    if(h===15) continue;
+
+    ["00","30"].forEach(m=>{
+      horas.push((h<10?"0"+h:h)+":"+m);
+    });
+  }
+
+  let dia=document.getElementById("dia").value;
+
+  if(dia){
+    db.ref("horasExtra/"+dia).once("value").then(snap=>{
+      snap.forEach(s=>horas.push(s.val()));
+
+      horas=ordenarHoras(horas);
+
+      horas.forEach(h=>{
+        let opt=document.createElement("option");
+        opt.value=h;
+
+        if(snap.hasChild && snap.hasChild(h)){
+          opt.textContent=formatearHora(h)+" (adicional)";
+        }else{
+          opt.textContent=formatearHora(h);
+        }
+
+        horaSelect.appendChild(opt);
+      });
+    });
+  }
+}
+
+// SEMANA
+function obtenerSemana(){
+  let hoy=new Date();
+  let dias=[];
+
+  for(let i=0;i<7;i++){
+    let d=new Date();
+    d.setDate(hoy.getDate()+i);
+
+    dias.push({
+      texto:d.toLocaleDateString("es-ES",{weekday:"long",day:"numeric"}),
+      valor:d.toISOString().split("T")[0]
+    });
+  }
+  return dias;
+}
+
+// LIMPIAR
+function limpiar(){
+  let hoy=new Date().toISOString().split("T")[0];
+
+  db.ref("reservas").once("value").then(snap=>{
+    snap.forEach(s=>{
+      if(s.val().dia<hoy){
+        db.ref("reservas/"+s.key).remove();
+      }
+    });
+  });
+}
+
+// CARGAR DIAS
+function cargarDias(){
+  let select=document.getElementById("dia");
+  select.innerHTML="";
+  obtenerSemana().forEach(d=>{
+    let opt=document.createElement("option");
+    opt.value=d.valor;
+    opt.textContent=d.texto;
+    select.appendChild(opt);
+  });
+}
+
+// FILTRO
+function cargarFiltro(){
+  let select=document.getElementById("filtroDia");
+  select.innerHTML='<option value="todos">Todos</option>';
+  obtenerSemana().forEach(d=>{
+    let opt=document.createElement("option");
+    opt.value=d.valor;
+    opt.textContent=d.texto;
+    select.appendChild(opt);
+  });
+}
+
+// MOSTRAR
+function showAgendar(){
+  limpiar();
+  cargarDias();
+  cargarHoras();
+  actualizarTablaDisponibilidad();
+
+  document.getElementById("agendarForm").style.display="block";
+  document.getElementById("calendarView").style.display="none";
+}
+
+function showCalendar(){
+  if(prompt("Clave")!=="85462040") return;
+
+  limpiar();
+  cargarFiltro();
+
+  document.getElementById("calendarView").style.display="block";
+  document.getElementById("agendarForm").style.display="none";
+
+  cargarReservas();
+}
+
+// RESERVAR
+function reservar(){
+  let nombre=document.getElementById("nombre").value;
+  let dia=document.getElementById("dia").value;
+  let hora=document.getElementById("hora").value;
+
+  if(!nombre) return alert("Nombre requerido");
+
+  let hoy=new Date();
+  let hoyStr=hoy.toISOString().split("T")[0];
+
+  if(dia===hoyStr){
+    let [hh,mm]=hora.split(":");
+    let fh=new Date();
+    fh.setHours(hh,mm,0,0);
+
+    if(fh<hoy) return alert("Hora pasada");
+  }
+
+  db.ref("reservas").once("value").then(snap=>{
+    let ocupado=false;
+
+    snap.forEach(s=>{
+      let r=s.val();
+      if(r.dia===dia && r.hora===hora) ocupado=true;
+    });
+
+    if(ocupado) return alert("Hora ocupada");
+
+    db.ref("reservas/"+Date.now()).set({nombre,dia,hora});
+    alert("Reservado");
+    actualizarTablaDisponibilidad();
+  });
+}
+
+// DISPONIBILIDAD
+function actualizarTablaDisponibilidad(){
+  let tbody=document.getElementById("tablaDisponibilidad");
+  let dia=document.getElementById("dia").value;
+
+  let hoy=new Date();
+  let hoyStr=hoy.toISOString().split("T")[0];
+
+  db.ref("reservas").once("value").then(snap=>{
+    let ocupadas={};
+
+    snap.forEach(s=>{
+      let r=s.val();
+      ocupadas[r.dia+"_"+r.hora]=true;
+    });
+
+    tbody.innerHTML="";
+
+    horas.forEach(h=>{
+      let tr=document.createElement("tr");
+
+      let pasada=false;
+
+      if(dia===hoyStr){
+        let [hh,mm]=h.split(":");
+        let fh=new Date();
+        fh.setHours(hh,mm,0,0);
+        if(fh<hoy) pasada=true;
+      }
+
+      if(pasada){
+        tr.className="past";
+        tr.innerHTML=`<td>${formatearHora(h)} - Pasada</td>`;
+      }else if(ocupadas[dia+"_"+h]){
+        tr.className="booked";
+        tr.innerHTML=`<td>${formatearHora(h)} - Reservado</td>`;
+      }else{
+        tr.className="available";
+        tr.innerHTML=`<td>${formatearHora(h)} - Disponible</td>`;
+      }
+
+      tbody.appendChild(tr);
+    });
+  });
+}
+
+// RESERVAS
+function cargarReservas(){
+  let tbody=document.getElementById("tablaReservas");
+  let filtro=document.getElementById("filtroDia").value;
+
+  db.ref("reservas").on("value",snap=>{
+    let lista=[];
+
+    snap.forEach(s=>{
+      let r=s.val();
+      if(filtro==="todos"||r.dia===filtro){
+        lista.push({id:s.key,...r});
+      }
+    });
+
+    lista.sort((a,b)=>a.hora.localeCompare(b.hora));
+
+    tbody.innerHTML="";
+
+    lista.forEach(r=>{
+      let tr=document.createElement("tr");
+      tr.innerHTML=`
+        <td>${r.nombre}</td>
+        <td>${formatearHora(r.hora)}</td>
+        <td><button class="btn-eliminar" onclick="eliminar('${r.id}')">X</button></td>
+      `;
+      tbody.appendChild(tr);
+    });
+  });
+}
+
+function eliminar(id){
+  db.ref("reservas/"+id).remove();
+}
+
+// BLOQUEO
+function inhabilitarDia(){
+  let d=document.getElementById("filtroDia").value;
+  if(d==="todos") return;
+  db.ref("bloqueados/"+d).set(true);
+}
+
+function rehabilitarDia(){
+  let d=document.getElementById("filtroDia").value;
+  if(d==="todos") return;
+  db.ref("bloqueados/"+d).remove();
+}
+
+// HORA POR DIA
+function agregarHora(){
+  let h=document.getElementById("nuevaHora").value;
+  let d=document.getElementById("filtroDia").value;
+
+  if(!h) return alert("Ingrese hora");
+  if(d==="todos") return alert("Seleccione un día");
+
+  db.ref("horasExtra/"+d+"/"+Date.now()).set(h);
+  alert("Hora agregada");
+}
+
+</script>
+
+</body>
+</html>
